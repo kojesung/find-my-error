@@ -8,7 +8,14 @@ import type { FindConfig } from './config.ts';
 import { crawl } from './crawl.ts';
 import { createLiveSite } from './live-site.ts';
 import { buildApp, serveApp } from './local-app.ts';
-import { findResolved, groupFindings, toMarkdown, type Report } from './report.ts';
+import {
+  collectFirstSeen,
+  findResolved,
+  groupFindings,
+  isConfirmedNew,
+  toMarkdown,
+  type Report,
+} from './report.ts';
 import { readRoutePatterns } from './routes.ts';
 
 const HELP = `사용법: npm run find -- (--url <주소> | --app <폴더>) [옵션]
@@ -58,11 +65,19 @@ function listReportDirs(outDir: string) {
     .sort();
 }
 
-function readPreviousReport(outDir: string) {
-  const file = listReportDirs(outDir)
-    .map((name) => path.join(outDir, name, 'report.json'))
-    .findLast((candidate) => existsSync(candidate));
-  return file ? (JSON.parse(readFileSync(file, 'utf8')) as Report) : undefined;
+function readReports(outDir: string) {
+  return listReportDirs(outDir)
+    .map((name) => ({ name, file: path.join(outDir, name, 'report.json') }))
+    .filter(({ file }) => existsSync(file))
+    .map(({ name, file }) => ({ name, report: JSON.parse(readFileSync(file, 'utf8')) as Report }));
+}
+
+/** 최근 보고서만 남긴다. 사라진 문제를 비교할 마지막 전체 보고서는 오래돼도 지우지 않는다. */
+function removeOldReports(outDir: string) {
+  const lastComplete = readReports(outDir).findLast(({ report }) => report.complete)?.name;
+  for (const name of listReportDirs(outDir).slice(0, -KEPT_REPORTS)) {
+    if (name !== lastComplete) rmSync(path.join(outDir, name), { recursive: true });
+  }
 }
 
 async function readConfig() {
@@ -131,7 +146,7 @@ async function main() {
   const started = new Date();
   const outDir = path.resolve(values.out, target.name);
   const reportDir = path.join(outDir, started.toISOString().slice(0, 19).replaceAll(':', '-'));
-  const previous = readPreviousReport(outDir);
+  const previous = readReports(outDir).map(({ report }) => report);
   try {
     // 브라우저가 직접 외부로 보내는 요청은 모두 막는다. 배포된 사이트의 응답은 live-site.ts가 대신 받아 온다.
     const browser = await chromium.launch({
@@ -147,10 +162,18 @@ async function main() {
         config,
         routePatterns: target.routes,
         workers,
+        mocked: !live && config.app?.mocked === true,
         deadline: Date.now() + timeLimit * 60_000,
         screenshotDir: path.join(reportDir, 'screenshots'),
         onProgress: log,
-        ...(live ? { installNetwork: live.install, shouldStop: live.isLimited } : {}),
+        ...(live
+          ? {
+              installNetwork: live.install,
+              shouldStop: live.isLimited,
+              getSentAt: live.getSentAt,
+              onRecheck: live.forget,
+            }
+          : {}),
         ...(values.only ? { only: values.only } : {}),
       });
       if (result.stats.screens === 0) {
@@ -164,7 +187,12 @@ async function main() {
           ? `시간 제한 ${timeLimit}분에 도달. --time-limit을 늘리세요`
           : undefined;
       const complete = !values.only && !stopReason;
-      const findings = groupFindings(result.occurrences, previous, started.toISOString());
+      const findings = groupFindings(
+        result.occurrences,
+        collectFirstSeen(previous),
+        started.toISOString(),
+        result.reproduced,
+      );
       const report: Report = {
         schemaVersion: 1,
         startedAt: started.toISOString(),
@@ -178,17 +206,16 @@ async function main() {
           visited: result.visitedRoutes,
           notVisited: target.routes.filter((route) => !result.visitedRoutes.includes(route)),
         },
+        skipped: result.skipped,
         repeatButtons: result.repeatButtons,
         findings,
         resolved: findResolved(findings, previous, complete),
       };
       writeFileSync(path.join(reportDir, 'report.json'), JSON.stringify(report, null, 2));
       writeFileSync(path.join(reportDir, 'report.md'), toMarkdown(report));
-      for (const old of listReportDirs(outDir).slice(0, -KEPT_REPORTS)) {
-        rmSync(path.join(outDir, old), { recursive: true });
-      }
+      removeOldReports(outDir);
 
-      const newCount = findings.filter(({ status }) => status === 'new').length;
+      const newCount = findings.filter(isConfirmedNew).length;
       const { screens, actions, seconds, remaining } = report.stats;
       log(`화면 ${screens}개, 동작 ${actions}번, ${seconds}초`);
       log(`문제 ${findings.length}건 (새로 나온 것 ${newCount}건)`);
@@ -196,6 +223,7 @@ async function main() {
       log(`보고서: ${path.join(reportDir, 'report.md')}`);
     } finally {
       await browser.close();
+      live?.close();
     }
   } finally {
     target.close();

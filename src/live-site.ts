@@ -9,6 +9,12 @@ interface SavedResponse {
   body: Buffer;
 }
 
+interface SavedEntry {
+  response: Promise<SavedResponse>;
+  /** 요청을 실제로 보낸 때 */
+  sentAt?: number;
+}
+
 /** 배포된 사이트에 보내도 되는 요청인지 판단하고, 안 되면 이유를 돌려준다. */
 export function getBlockReason(
   { method, url, type }: { method: string; url: URL; type: string },
@@ -33,15 +39,19 @@ export function getBlockReason(
  */
 export function createLiveSite(origin: string, config: FindConfig) {
   const siteHost = new URL(origin).hostname;
-  const saved = new Map<string, Promise<SavedResponse>>();
+  const saved = new Map<string, SavedEntry>();
   const blocked = new Map<string, number>();
   const cookies = new Map<string, string>();
   let requests = 0;
   let files = 0;
   let limited = false;
   let nextSlot = 0;
+  const closing = new AbortController();
 
-  async function send(source: Request): Promise<SavedResponse> {
+  const toId = (request: Request) =>
+    `${request.method()} ${new URL(request.url()).href} ${request.postData() ?? ''}`;
+
+  async function send(source: Request, onSent: () => void): Promise<SavedResponse> {
     const url = source.url();
     const body = source.postData();
     const counted = ['document', 'fetch', 'xhr'].includes(source.resourceType());
@@ -54,6 +64,7 @@ export function createLiveSite(origin: string, config: FindConfig) {
     const wait = Math.max(0, nextSlot - Date.now());
     nextSlot = Date.now() + wait + REQUEST_INTERVAL;
     await new Promise((resolve) => setTimeout(resolve, wait));
+    onSent();
     const isSite = new URL(url).hostname.endsWith(siteHost);
     const response = await fetch(url, {
       method: source.method(),
@@ -67,7 +78,10 @@ export function createLiveSite(origin: string, config: FindConfig) {
         // 방문자 쿠키를 이어 보내 탐색 전체가 방문자 한 명으로 집계되게 한다.
         ...(isSite ? { cookie: [...cookies].map((pair) => pair.join('=')).join('; ') } : {}),
       },
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.any([
+        closing.signal,
+        AbortSignal.timeout(Math.max(20_000, config.loadingTimeout * 2)),
+      ]),
     });
     for (const cookie of isSite ? response.headers.getSetCookie() : []) {
       const [name, ...value] = cookie.split(';')[0]!.split('=');
@@ -91,19 +105,24 @@ export function createLiveSite(origin: string, config: FindConfig) {
       blocked.set(key, (blocked.get(key) ?? 0) + 1);
       return route.abort('blockedbyclient');
     }
-    const id = `${method} ${url.href} ${request.postData() ?? ''}`;
-    let response = saved.get(id);
-    if (!response) {
-      response = send(request);
-      saved.set(id, response);
+    const id = toId(request);
+    let entry = saved.get(id);
+    if (!entry) {
+      const created: SavedEntry = {
+        response: send(request, () => {
+          created.sentAt = Date.now();
+        }),
+      };
+      entry = created;
+      saved.set(id, created);
       // 일시적인 실패가 끝까지 남지 않게 다음에는 다시 받는다.
-      response.then(
+      created.response.then(
         ({ status }) => status >= 500 && saved.delete(id),
         () => saved.delete(id),
       );
     }
     try {
-      return await route.fulfill(await response);
+      return await route.fulfill(await entry.response);
     } catch {
       return route.abort('failed').catch(() => undefined);
     }
@@ -111,6 +130,12 @@ export function createLiveSite(origin: string, config: FindConfig) {
 
   return {
     install: (context: BrowserContext) => context.route('**/*', handle),
+    /** 실제로 보낸 때. 요청 간격을 두느라 아직 기다리는 중이면 undefined */
+    getSentAt: (request: Request) => saved.get(toId(request))?.sentAt,
+    /** 재현을 확인할 때 저장해 둔 응답 대신 새로 받게 한다. */
+    forget: () => saved.clear(),
+    /** 응답이 오지 않은 요청을 끊는다. 남아 있으면 프로세스가 끝나지 않는다. */
+    close: () => closing.abort(),
     /** 한도를 넘으면 모든 요청이 실패해 가짜 문제가 쌓이므로 탐색을 멈춰야 한다. */
     isLimited: () => limited,
     getSummary: () => ({

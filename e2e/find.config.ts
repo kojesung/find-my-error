@@ -1,0 +1,13 @@
+import type { FindConfig } from '../src/config.ts';
+
+export default {
+  routes: ['/', '/posts/$id', '/other'],
+  app: { build: 'node -v', dist: '.' },
+  apiPrefix: '/api/',
+  loginPaths: [],
+  errorTexts: [],
+  loadingTexts: [],
+  loadingTimeout: 1_500,
+  live: { requestLimit: 500, allow: [], block: [] },
+  personas: [{ name: '방문자', live: true }],
+} satisfies FindConfig;

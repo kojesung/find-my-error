@@ -7,6 +7,7 @@ export default {
   loginPaths: ['/oauth2/', '/login/oauth/'],
   errorTexts: [],
   loadingTexts: [],
+  loadingTimeout: 8_000,
   live: { requestLimit: 10_000, allow: [], block: [] },
   personas: [{ name: '방문자', live: true }],
 } satisfies FindConfig;

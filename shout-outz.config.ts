@@ -32,6 +32,7 @@ export default {
     build: 'npm run predev',
     dist: 'dist',
     routesDir: 'src/routes',
+    mocked: true,
     envFile: '.env.example',
     env: {
       // 실제 API·PostHog·Sentry로 나가지 않게 비운다. API_ORIGIN이 비면 MSW가 응답한다.
@@ -51,6 +52,7 @@ export default {
   // JS 에러와 API 실패로 충분히 잡히고, 문구로 찾으면 글 본문을 에러로 착각할 수 있어 비워 둔다.
   errorTexts: [],
   loadingTexts: ['불러오는 중', '확인하는 중'],
+  loadingTimeout: 8_000,
   ignoreSelector: '.TanStackRouterDevtools',
 
   live: {

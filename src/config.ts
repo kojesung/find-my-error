@@ -25,6 +25,8 @@ export interface AppConfig {
   envFile?: string;
   /** 셸이나 envFile의 값보다 우선한다. 실제 서버 주소나 키를 비울 때 쓴다. */
   env?: Record<string, string>;
+  /** API를 목 데이터로 응답하는 앱인지. true면 404를 앱 버그가 아니라 목 데이터 누락으로 의심한다. */
+  mocked?: boolean;
   /** dist에 없지만 함께 서빙할 파일. 주소 → 파일 경로 */
   files?: Record<string, string>;
 }
@@ -41,6 +43,8 @@ export interface FindConfig {
   errorTexts: string[];
   /** 이 문구가 사라질 때까지 기다리고, 끝까지 남으면 문제로 기록한다. */
   loadingTexts: string[];
+  /** API 응답과 로딩 문구를 기다리는 시간(ms). 넘으면 문제로 기록한다. */
+  loadingTimeout: number;
   /** 누르지 않을 영역. 개발자 도구 등. */
   ignoreSelector?: string;
   /** 배포된 사이트를 볼 때만 쓰는 값 */

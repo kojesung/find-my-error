@@ -1,7 +1,10 @@
 import {
+  collectFirstSeen,
   findResolved,
   groupFindings,
+  isConfirmedNew,
   pickCauses,
+  toApiProblem,
   toFindingId,
   type Occurrence,
   type Report,
@@ -17,7 +20,8 @@ const occurrence = (overrides: Partial<Occurrence> = {}): Occurrence => ({
   steps: ['열기', '누르기'],
   ...overrides,
 });
-const previousReport = (findings: Report['findings']) => ({ findings }) as Report;
+const reportOf = (firstSeenAt: string, complete: boolean, items = [occurrence()]) =>
+  ({ complete, findings: groupFindings(items, new Map(), firstSeenAt) }) as Report;
 
 describe('문제 ID', () => {
   it('줄 번호와 메시지 속 숫자가 달라도 같은 문제로 본다', () => {
@@ -63,7 +67,7 @@ it('원인을 모르는 오류 화면은 그대로 남긴다', () => {
 it('같은 문제는 하나로 묶고 가장 짧은 재현 순서를 남긴다', () => {
   const [finding, ...rest] = groupFindings(
     [occurrence(), occurrence({ steps: ['열기'], pathPattern: '/magazines' })],
-    undefined,
+    new Map(),
     '2026-12-28T00:00:00.000Z',
   );
   expect(rest).toEqual([]);
@@ -75,16 +79,40 @@ it('같은 문제는 하나로 묶고 가장 짧은 재현 순서를 남긴다',
   });
 });
 
-it('지난 보고서에 있던 문제는 처음 발견한 날짜를 이어받는다', () => {
-  const previous = previousReport(groupFindings([occurrence()], undefined, '2026-12-01'));
-  expect(groupFindings([occurrence()], previous, '2026-12-28')[0]).toMatchObject({
-    status: 'known',
-    firstSeenAt: '2026-12-01',
+describe('지난 보고서와 비교', () => {
+  const full = reportOf('2026-12-01', true);
+  const partial = reportOf('2026-12-20', false, []);
+
+  it('바로 앞 보고서가 일부만 본 것이어도 예전부터 있던 문제를 신규로 보지 않는다', () => {
+    const firstSeen = collectFirstSeen([full, partial]);
+    expect(groupFindings([occurrence()], firstSeen, '2026-12-28')[0]).toMatchObject({
+      status: 'known',
+      firstSeenAt: '2026-12-01',
+    });
+  });
+
+  it('사라진 문제는 마지막 전체 보고서와 비교한다', () => {
+    expect(findResolved([], [full, partial], true)).toHaveLength(1);
+    expect(findResolved([], [full, partial], false)).toEqual([]);
+    expect(findResolved([], [partial], true)).toEqual([]);
   });
 });
 
-it('일부만 탐색했을 때는 안 나온 문제를 해결된 것으로 적지 않는다', () => {
-  const previous = previousReport(groupFindings([occurrence()], undefined, '2026-12-01'));
-  expect(findResolved([], previous, false)).toEqual([]);
-  expect(findResolved([], previous, true)).toHaveLength(1);
+it('다시 했을 때 안 난 문제는 남기되 신규로 세지 않는다', () => {
+  const id = toFindingId(occurrence());
+  const group = (reproduced: Map<string, boolean>) =>
+    groupFindings([occurrence()], new Map(), '2026-12-28', reproduced)[0]!;
+  expect(isConfirmedNew(group(new Map([[id, true]])))).toBe(true);
+  expect(isConfirmedNew(group(new Map([[id, false]])))).toBe(false);
+  // 시간이 모자라 확인하지 못한 문제까지 숨기지는 않는다.
+  expect(isConfirmedNew(group(new Map()))).toBe(true);
+});
+
+it.each([
+  ['/api/users/kim', 404, true, 'missing-mock'],
+  ['/api/users/undefined', 404, true, 'client-error'],
+  ['/api/users/kim', 404, false, 'client-error'],
+  ['/api/users/kim', 400, true, 'client-error'],
+])('%s %i (목 데이터 %s) → %s', (pathname, status, mocked, kind) => {
+  expect(toApiProblem('GET', pathname, status, mocked).kind).toBe(kind);
 });
