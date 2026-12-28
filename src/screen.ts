@@ -74,6 +74,18 @@ export function listActions(elements: ScreenElement[]): Action[] {
   return actions;
 }
 
+/** listActions가 같은 이름이라 누르지 않은 요소의 이름. 주소가 같은 링크는 이미 간 곳이라 뺀다. */
+export function listRepeated(elements: ScreenElement[]) {
+  const seen = new Set<string>();
+  return elements
+    .filter(({ kind, href }) => kind !== 'input' && href === undefined)
+    .filter((element) => {
+      const label = toLabel(element);
+      return seen.size === seen.add(label).size;
+    })
+    .map(({ name }) => `"${name}"`);
+}
+
 export function findActionTarget(elements: ScreenElement[], action: Action) {
   let nth = 0;
   return elements.findIndex(

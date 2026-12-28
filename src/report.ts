@@ -5,6 +5,8 @@ export type FindingKind =
   | 'captured-error'
   | 'server-error'
   | 'client-error'
+  | 'slow-api'
+  | 'missing-mock'
   | 'unmocked-api'
   | 'error-screen'
   | 'blank-screen'
@@ -23,6 +25,8 @@ const KINDS: Record<FindingKind, { title: string; severity: Severity }> = {
   unresponsive: { title: '화면 멈춤', severity: 'high' },
   'stuck-loading': { title: '로딩이 끝나지 않음', severity: 'medium' },
   'client-error': { title: 'API 4xx 응답', severity: 'medium' },
+  'slow-api': { title: 'API 응답이 끝나지 않음', severity: 'medium' },
+  'missing-mock': { title: '목 데이터 누락 가능성', severity: 'low' },
   'unmocked-api': { title: 'MSW 핸들러가 없는 API', severity: 'low' },
   'console-error': { title: '콘솔 에러', severity: 'low' },
 };
@@ -43,12 +47,23 @@ export interface Occurrence extends Observation {
   screenshot?: string;
 }
 
+/** 한도 때문에 보지 않은 것. 같은 경로와 이유끼리 묶는다. */
+export interface Skipped {
+  reason: string;
+  path: string;
+  count: number;
+  examples: string[];
+}
+
 export interface Finding extends Occurrence {
   /** 같은 문제면 날짜가 달라도 같은 값. 노션 같은 곳에 중복 등록을 막을 때 쓴다. */
   id: string;
   title: string;
   severity: Severity;
+  /** 남아 있는 지난 보고서 어디에도 없었으면 new */
   status: 'new' | 'known';
+  /** 새 브라우저 저장소로 한 번 더 했을 때 다시 났는지. 확인하지 못했으면 null */
+  reproduced: boolean | null;
   firstSeenAt: string;
   occurrences: number;
   affectedPaths: string[];
@@ -64,13 +79,14 @@ export interface Report {
   stopReason?: string;
   /** 탐색한 운영 주소와 보낸 요청 수, 막은 요청. 로컬 탐색에는 없다. */
   live?: { url: string; requests: number; files: number; blocked: Record<string, number> };
-  /** false면 시간 제한이나 --only 때문에 일부만 봤다는 뜻이다. */
+  /** false면 시간·요청 한도나 --only 때문에 일부만 봤다는 뜻이다. 횟수 한도로 건너뛴 것은 skipped에 적는다. */
   complete: boolean;
   stats: Record<string, number>;
   routes: { visited: string[]; notVisited: string[] };
+  skipped: Skipped[];
   repeatButtons: { path: string; button: string; behavior: string }[];
   findings: Finding[];
-  /** 지난 보고서에는 있었지만 이번에 나오지 않은 문제. 전체를 다 본 실행에서만 채운다. */
+  /** 마지막 전체 실행에는 있었지만 이번에 나오지 않은 문제. 이번에도 전체를 봤을 때만 채운다. */
   resolved: Pick<Finding, 'id' | 'title' | 'message' | 'firstSeenAt'>[];
 }
 
@@ -102,36 +118,62 @@ export function toFindingId({ kind, message, stack, pathPattern }: Occurrence) {
  * 앱이 Sentry로 보낸 HTTPError를 API 문제로 바꾼다. React Query가 재시도한 뒤에야 에러를 보내
  * 응답과 다른 동작에서 잡히기도 하므로, 응답을 직접 봤을 때와 같은 메시지로 맞춰 하나로 묶이게 한다.
  */
-function toApiObservation(observation: Observation): Observation {
+function toApiObservation(observation: Observation, mocked: boolean): Observation {
   const match = /^HTTPError: .*status code (\d+).*?: (\w+) (\S+)/.exec(observation.message);
   if (observation.kind !== 'captured-error' || !match) return observation;
   const [, status, method, url] = match;
-  return toApiProblem(method!, new URL(url!).pathname, Number(status));
+  return toApiProblem(method!, new URL(url!).pathname, Number(status), mocked);
 }
 
-export function toApiProblem(method: string, pathname: string, status: number): Observation {
+export function toApiProblem(
+  method: string,
+  pathname: string,
+  status: number,
+  mocked: boolean,
+): Observation {
+  // `/users/undefined`는 목 데이터가 아니라 앱이 주소를 잘못 만든 것이다.
+  const isBadUrl = /\/(?:undefined|null|NaN)(?:\/|$)/.test(pathname);
   // 501은 local-app.ts가 준다. MSW에 핸들러가 없어 서버까지 온 요청이다.
-  const kind = status === 501 ? 'unmocked-api' : status >= 500 ? 'server-error' : 'client-error';
+  const kind =
+    status === 501
+      ? 'unmocked-api'
+      : status >= 500
+        ? 'server-error'
+        : status === 404 && mocked && !isBadUrl
+          ? 'missing-mock'
+          : 'client-error';
   return { kind, message: `${method} ${pathname} → ${status}` };
 }
 
 /** 한 동작에서 에러와 그 때문에 깨진 화면이 함께 잡히면 원인인 에러만 남긴다. */
-export function pickCauses(observations: Observation[]) {
+export function pickCauses(observations: Observation[], mocked = false) {
   const symptoms: FindingKind[] = ['error-screen', 'blank-screen', 'stuck-loading'];
   const unique = new Map(
-    observations.map(toApiObservation).map((item) => [`${item.kind} ${item.message}`, item]),
+    observations
+      .map((item) => toApiObservation(item, mocked))
+      .map((item) => [`${item.kind} ${item.message}`, item]),
   );
   const items = [...unique.values()];
   const hasCause = items.some(({ kind }) => !symptoms.includes(kind) && kind !== 'console-error');
   return items.filter(({ kind }) => !(hasCause && symptoms.includes(kind)));
 }
 
+/** 지난 보고서 전체에서 문제마다 처음 발견한 때를 모은다. 일부만 본 보고서도 포함한다. */
+export function collectFirstSeen(reports: Report[]) {
+  const firstSeen = new Map<string, string>();
+  for (const { id, firstSeenAt } of reports.flatMap(({ findings }) => findings)) {
+    const before = firstSeen.get(id);
+    if (!before || firstSeenAt < before) firstSeen.set(id, firstSeenAt);
+  }
+  return firstSeen;
+}
+
 export function groupFindings(
   occurrences: Occurrence[],
-  previous: Report | undefined,
+  firstSeen: Map<string, string>,
   now: string,
+  reproduced = new Map<string, boolean>(),
 ) {
-  const known = new Map(previous?.findings.map((finding) => [finding.id, finding]));
   const findings = new Map<string, Finding>();
   for (const occurrence of occurrences) {
     const id = toFindingId(occurrence);
@@ -145,13 +187,13 @@ export function groupFindings(
       if (occurrence.steps.length < existing.steps.length) Object.assign(existing, occurrence);
       continue;
     }
-    const before = known.get(id);
     findings.set(id, {
       ...occurrence,
       ...KINDS[occurrence.kind],
       id,
-      status: before ? 'known' : 'new',
-      firstSeenAt: before?.firstSeenAt ?? now,
+      status: firstSeen.has(id) ? 'known' : 'new',
+      reproduced: reproduced.get(id) ?? null,
+      firstSeenAt: firstSeen.get(id) ?? now,
       occurrences: 1,
       affectedPaths: [occurrence.pathPattern],
     });
@@ -163,7 +205,8 @@ export function groupFindings(
   );
 }
 
-export function findResolved(findings: Finding[], previous: Report | undefined, complete: boolean) {
+export function findResolved(findings: Finding[], reports: Report[], complete: boolean) {
+  const previous = reports.findLast((report) => report.complete);
   if (!complete || !previous) return [];
   const ids = new Set(findings.map(({ id }) => id));
   return previous.findings
@@ -173,17 +216,32 @@ export function findResolved(findings: Finding[], previous: Report | undefined, 
 
 const SEVERITY_LABEL: Record<Severity, string> = { high: '높음', medium: '중간', low: '낮음' };
 
+/** 재현되지 않은 문제는 우연히 났을 수 있어 신규로 세지 않는다. */
+export function isConfirmedNew({ status, reproduced }: Finding) {
+  return status === 'new' && reproduced !== false;
+}
+
+function toBadge(finding: Finding) {
+  const badges = [SEVERITY_LABEL[finding.severity]];
+  if (isConfirmedNew(finding)) badges.push('신규');
+  if (finding.reproduced === false) badges.push('재현 안 됨');
+  return badges.join('·');
+}
+
 export function toMarkdown(report: Report) {
-  const { findings, resolved, stats, routes } = report;
-  const newCount = findings.filter(({ status }) => status === 'new').length;
+  const { findings, resolved, stats, routes, skipped } = report;
+  const newCount = findings.filter(isConfirmedNew).length;
+  const flakyCount = findings.filter(({ reproduced }) => reproduced === false).length;
+  const skippedCount = skipped.reduce((sum, { count }) => sum + count, 0);
   const lines = [
     `# 화면 탐색 보고서 (${report.startedAt.slice(0, 10)})`,
     '',
-    `- 문제 ${findings.length}건 (새로 나온 것 ${newCount}건, 사라진 것 ${resolved.length}건)`,
+    `- 문제 ${findings.length}건 (새로 나온 것 ${newCount}건, 재현 안 됨 ${flakyCount}건, 사라진 것 ${resolved.length}건)`,
     `- 화면 ${stats.screens}개, 동작 ${stats.actions}번, ${Math.round((stats.seconds ?? 0) / 60)}분`,
     report.live
       ? `- 대상 ${report.live.url} (페이지·API 요청 ${report.live.requests}번, 이미지·JS 등 파일 ${report.live.files}개)`
-      : `- 커밋 ${report.commit}`,
+      : `- 커밋 ${report.commit ?? '알 수 없음'}`,
+    ...(skippedCount > 0 ? [`- 횟수 한도로 건너뛴 것 ${skippedCount}개 (아래 목록 참고)`] : []),
     ...(report.complete
       ? []
       : [
@@ -193,7 +251,7 @@ export function toMarkdown(report: Report) {
   ];
   for (const finding of findings) {
     lines.push(
-      `## [${SEVERITY_LABEL[finding.severity]}${finding.status === 'new' ? '·신규' : ''}] ${finding.title}: ${finding.message.split('\n')[0]?.slice(0, 120)}`,
+      `## [${toBadge(finding)}] ${finding.title}: ${finding.message.split('\n')[0]?.slice(0, 120)}`,
       '',
       `- ID: \`${finding.id}\` (처음 발견 ${finding.firstSeenAt.slice(0, 10)}, 이번에 ${finding.occurrences}번)`,
       `- 화면: \`${finding.path}\` (${finding.persona}), 영향받는 경로: ${finding.affectedPaths.map((path) => `\`${path}\``).join(', ')}`,
@@ -215,6 +273,19 @@ export function toMarkdown(report: Report) {
       '',
       ...resolved.map(
         ({ id, title, message }) => `- \`${id}\` ${title}: ${message.split('\n')[0]}`,
+      ),
+      '',
+    );
+  }
+  if (skipped.length > 0) {
+    lines.push(
+      '## 한도 때문에 건너뛴 것',
+      '',
+      '| 이유 | 경로 | 개수 | 예 |',
+      '| --- | --- | --- | --- |',
+      ...skipped.map(
+        ({ reason, path, count, examples }) =>
+          `| ${reason} | \`${path}\` | ${count} | ${examples.join(', ').replaceAll('|', '\\|')} |`,
       ),
       '',
     );

@@ -1,0 +1,85 @@
+import { spawn } from 'node:child_process';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import type { Report } from '../src/report.ts';
+
+const root = path.resolve(import.meta.dirname, '..');
+const HOME = `<!doctype html><title>home</title>
+<button onclick="fetch('/api/always')">항상 실패</button>
+<button onclick="fetch('/api/once')">한 번만 실패</button>
+<button onclick="fetch('/api/never')">응답 없음</button>
+<button>삭제</button><button>삭제</button>
+${[1, 2, 3, 4, 5].map((id) => `<a href="/posts/${id}">글 ${id}</a>`).join('\n')}`;
+
+let server: Server;
+let origin: string;
+let out: string;
+
+beforeAll(async () => {
+  let onceCalls = 0;
+  server = createServer(({ url }, response) => {
+    if (url === '/api/never') return;
+    if (url === '/api/always') response.writeHead(500);
+    if (url === '/api/once') response.writeHead(onceCalls++ === 0 ? 500 : 200);
+    response.end(url === '/' ? HOME : `<!doctype html><p>${url}</p>`);
+  });
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  origin = `http://localhost:${(server.address() as AddressInfo).port}`;
+  out = mkdtempSync(path.join(tmpdir(), 'find-my-error-'));
+});
+
+afterAll(() => {
+  server.closeAllConnections();
+  server.close();
+  rmSync(out, { recursive: true });
+});
+
+function run(args: string[], env = {}) {
+  const child = spawn(
+    process.execPath,
+    ['src/find.ts', '--config', 'e2e/find.config.ts', '--out', out, ...args],
+    { cwd: root, env: { ...process.env, ...env } },
+  );
+  return new Promise<number | null>((resolve) => child.on('exit', resolve));
+}
+
+function readLatest() {
+  const dir = path.join(out, 'localhost');
+  const latest = readdirSync(dir).sort().at(-1)!;
+  return JSON.parse(readFileSync(path.join(dir, latest, 'report.json'), 'utf8')) as Report;
+}
+
+it('문제를 다시 해 보고, 멈춘 API와 건너뛴 것을 적고, 지난 전체 실행과 비교한다', async () => {
+  expect(await run(['--url', origin])).toBe(0);
+  const first = readLatest();
+  const find = (report: Report, text: string) =>
+    report.findings.find(({ message }) => message.includes(text));
+
+  expect(first.complete).toBe(true);
+  expect(find(first, '/api/always')).toMatchObject({ kind: 'server-error', reproduced: true });
+  expect(find(first, '/api/once')).toMatchObject({ kind: 'server-error', reproduced: false });
+  expect(find(first, '/api/never')).toMatchObject({ kind: 'slow-api', reproduced: true });
+  expect(first.skipped).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ reason: '같은 종류의 페이지', path: '/posts/$id', count: 2 }),
+      expect.objectContaining({ reason: '한 화면의 같은 이름 버튼', path: '/', count: 1 }),
+    ]),
+  );
+
+  // 일부만 본 실행이 사이에 끼어도 전체 실행끼리 비교한다.
+  expect(await run(['--url', origin, '--only', '/other'])).toBe(0);
+  expect(readLatest()).toMatchObject({ complete: false, resolved: [] });
+
+  expect(await run(['--url', origin])).toBe(0);
+  const last = readLatest();
+  expect(find(last, '/api/always')?.status).toBe('known');
+  expect(last.resolved.map(({ message }) => message)).toEqual(['GET /api/once → 500']);
+}, 90_000);
+
+it('브라우저를 띄우지 못하면 서버를 닫고 종료 코드 1로 끝난다', async () => {
+  const code = await run(['--app', 'e2e/app'], { PLAYWRIGHT_BROWSERS_PATH: '/nonexistent' });
+  expect(code).toBe(1);
+}, 15_000);
