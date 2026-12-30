@@ -11,8 +11,8 @@ interface SavedResponse {
 
 interface SavedEntry {
   response: Promise<SavedResponse>;
-  /** 요청을 실제로 보낸 때 */
-  sentAt?: number;
+  /** 요청을 실제로 보낸 때. 아직 순서를 기다리면 undefined */
+  getSentAt: () => number | undefined;
 }
 
 /** 배포된 사이트에 보내도 되는 요청인지 판단하고, 안 되면 이유를 돌려준다. */
@@ -118,11 +118,12 @@ export function createLiveSite(origin: string, config: FindConfig) {
     const id = toId(request);
     let entry = saved.get(id);
     if (!entry) {
-      const created: SavedEntry = {
-        response: send(request, () => {
-          created.sentAt = Date.now();
-        }),
-      };
+      let sentAt: number | undefined;
+      // 파일은 기다리지 않고 바로 보내므로, send가 끝나기 전에 불려도 되게 값만 적어 둔다.
+      const response = send(request, () => {
+        sentAt = Date.now();
+      });
+      const created: SavedEntry = { response, getSentAt: () => sentAt };
       entry = created;
       saved.set(id, created);
       // 일시적인 실패가 끝까지 남지 않게 다음에는 다시 받는다.
@@ -141,7 +142,7 @@ export function createLiveSite(origin: string, config: FindConfig) {
   return {
     install: (context: BrowserContext) => context.route('**/*', handle),
     /** 실제로 보낸 때. 요청 간격을 두느라 아직 기다리는 중이면 undefined */
-    getSentAt: (request: Request) => saved.get(toId(request))?.sentAt,
+    getSentAt: (request: Request) => saved.get(toId(request))?.getSentAt(),
     /** 재현을 확인할 때 저장해 둔 응답 대신 새로 받게 한다. */
     forget: () => saved.clear(),
     /** 응답이 오지 않은 요청을 끊는다. 남아 있으면 프로세스가 끝나지 않는다. */
