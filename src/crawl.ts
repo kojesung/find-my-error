@@ -26,10 +26,10 @@ import {
 const LIMITS = {
   /** 재현에 필요한 동작 수 */
   depth: 6,
-  /** 역할·라우트 하나에서 볼 화면(모달 등) 수 */
+  /** 역할·라우트 하나에서 동작한 뒤 새로 나온 화면(모달 등) 수. 주소로 연 첫 화면은 세지 않는다. */
   screensPerRoute: 25,
   /** `/magazines/1`, `/magazines/2`처럼 같은 라우트에서 볼 실제 주소 수 */
-  pathsPerRoute: 3,
+  pathsPerRoute: 30,
   /** 같은 라우트의 여러 화면에 나오는 같은 버튼을 누를 횟수 */
   sameAction: 2,
   /** 자신만 바뀌는 버튼(좋아요, +1)을 이어서 누를 횟수 */
@@ -154,7 +154,7 @@ export async function crawl(options: CrawlOptions) {
     const key = toScreenKey(persona.name, pathname, elements);
     if (visitedKeys.has(key)) return;
     const pattern = toPattern(pathname);
-    if (!take(`${persona.name} screens ${pattern}`, LIMITS.screensPerRoute)) {
+    if (steps.length > 0 && !take(`${persona.name} screens ${pattern}`, LIMITS.screensPerRoute)) {
       skip('화면 수 한도', pattern, key, steps.at(-1)?.display ?? url);
       return;
     }

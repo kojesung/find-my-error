@@ -13,7 +13,7 @@ const HOME = `<!doctype html><title>home</title>
 <button onclick="fetch('/api/never')">응답 없음</button>
 <button>삭제</button><button>삭제</button>
 <a href="/gallery">사진</a>
-${[1, 2, 3, 4, 5].map((id) => `<a href="/posts/${id}">글 ${id}</a>`).join('\n')}`;
+${Array.from({ length: 32 }, (_, id) => `<a href="/posts/${id}">글 ${id}</a>`).join('\n')}`;
 
 const GALLERY = `<!doctype html><p>사진</p>${Array.from({ length: 80 }, (_, i) => `<img src="/${i}.png">`).join('')}`;
 
