@@ -67,9 +67,12 @@ export function createLiveSite(origin: string, config: FindConfig) {
     }
     if (counted) requests += 1;
     else files += 1;
-    const wait = Math.max(0, nextSlot - Date.now());
-    nextSlot = Date.now() + wait + REQUEST_INTERVAL;
-    await new Promise((resolve) => setTimeout(resolve, wait));
+    // 이미지와 JS·CSS까지 줄을 세우면 파일이 많은 페이지는 제한 시간 안에 열리지 않는다.
+    if (counted) {
+      const wait = Math.max(0, nextSlot - Date.now());
+      nextSlot = Date.now() + wait + REQUEST_INTERVAL;
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
     onSent();
     const { hostname } = new URL(url);
     const isSite = hostname === siteHost || hostname.endsWith(`.${siteHost}`);

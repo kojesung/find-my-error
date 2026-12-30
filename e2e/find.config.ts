@@ -1,7 +1,7 @@
 import type { FindConfig } from '../src/config.ts';
 
 export default {
-  routes: ['/', '/posts/$id', '/other'],
+  routes: ['/', '/posts/$id', '/gallery', '/other'],
   app: { build: 'node -v', dist: '.' },
   apiPrefix: '/api/',
   loginPaths: [],
