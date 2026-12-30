@@ -12,6 +12,7 @@ const HOME = `<!doctype html><meta charset="utf-8"><title>home</title>
 <button onclick="fetch('/api/once')">한 번만 실패</button>
 <button onclick="fetch('/api/never')">응답 없음</button>
 <button>삭제</button><button>삭제</button>
+<button onclick="fetch('/api/guest', { headers: { 'x-guest-id': 'a' } })">방문자 번호</button>
 <a href="/gallery">사진</a>
 <div title="핀"><img src="/pin.svg" width="20" height="20" style="cursor: pointer" onclick="fetch('/api/pin')"></div>
 ${Array.from({ length: 32 }, (_, id) => `<a href="/posts/${id}">글 ${id}</a>`).join('\n')}`;
@@ -25,10 +26,11 @@ const received = new Set<string>();
 
 beforeAll(async () => {
   let onceCalls = 0;
-  server = createServer(({ url }, response) => {
+  server = createServer(({ url, headers }, response) => {
     received.add(url!);
     if (url === '/api/never') return;
     if (url === '/api/always' || url === '/api/pin') response.writeHead(500);
+    if (url === '/api/guest') response.writeHead(headers['x-guest-id'] ? 200 : 400);
     if (url === '/api/once') response.writeHead(onceCalls++ === 0 ? 500 : 200);
     const pages: Record<string, string> = {
       '/': HOME,
@@ -77,6 +79,9 @@ it('문제를 다시 해 보고, 멈춘 API와 건너뛴 것을 적고, 지난 �
   expect(find(first, 'app.js loaded')).toMatchObject({ kind: 'uncaught-error' });
   expect(find(first, '/api/always')).toMatchObject({ kind: 'server-error', reproduced: true });
   expect(find(first, '/api/pin')?.steps.at(-1)).toBe('버튼 "핀" 누르기');
+  // 앱이 붙인 헤더도 그대로 보내야 한다.
+  expect(received).toContain('/api/guest');
+  expect(find(first, '/api/guest')).toBeUndefined();
   expect(find(first, '/api/once')).toMatchObject({ kind: 'server-error', reproduced: false });
   expect(find(first, '/api/never')).toMatchObject({ kind: 'slow-api', reproduced: true });
   expect(first.skipped).toEqual(
