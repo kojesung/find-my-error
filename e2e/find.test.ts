@@ -12,7 +12,10 @@ const HOME = `<!doctype html><title>home</title>
 <button onclick="fetch('/api/once')">한 번만 실패</button>
 <button onclick="fetch('/api/never')">응답 없음</button>
 <button>삭제</button><button>삭제</button>
+<a href="/gallery">사진</a>
 ${[1, 2, 3, 4, 5].map((id) => `<a href="/posts/${id}">글 ${id}</a>`).join('\n')}`;
+
+const GALLERY = `<!doctype html><p>사진</p>${Array.from({ length: 80 }, (_, i) => `<img src="/${i}.png">`).join('')}`;
 
 let server: Server;
 let origin: string;
@@ -24,7 +27,8 @@ beforeAll(async () => {
     if (url === '/api/never') return;
     if (url === '/api/always') response.writeHead(500);
     if (url === '/api/once') response.writeHead(onceCalls++ === 0 ? 500 : 200);
-    response.end(url === '/' ? HOME : `<!doctype html><p>${url}</p>`);
+    const pages: Record<string, string> = { '/': HOME, '/gallery': GALLERY };
+    response.end(pages[url!] ?? `<!doctype html><p>${url}</p>`);
   });
   await new Promise<void>((resolve) => server.listen(0, resolve));
   origin = `http://localhost:${(server.address() as AddressInfo).port}`;
@@ -59,6 +63,9 @@ it('문제를 다시 해 보고, 멈춘 API와 건너뛴 것을 적고, 지난 �
     report.findings.find(({ message }) => message.includes(text));
 
   expect(first.complete).toBe(true);
+  // 이미지가 많은 페이지도 제한 시간 안에 열려야 한다.
+  expect(first.stats.explorerFailures).toBe(0);
+  expect(first.routes.visited).toContain('/gallery');
   expect(find(first, '/api/always')).toMatchObject({ kind: 'server-error', reproduced: true });
   expect(find(first, '/api/once')).toMatchObject({ kind: 'server-error', reproduced: false });
   expect(find(first, '/api/never')).toMatchObject({ kind: 'slow-api', reproduced: true });
