@@ -53,6 +53,8 @@ export interface FindConfig {
     requestLimit: number;
     /** 기본은 GET만 보낸다. 조회용 POST처럼 보내도 되는 요청을 적는다. 예: `POST /api/search` */
     allow: string[];
+    /** 화면에 꼭 필요해 GET을 허용할 외부 주소. 지도 등. 하위 주소도 포함한다. 예: `map.naver.com` */
+    hosts?: string[];
     /** GET이지만 서버에 기록이 남아 막을 요청. 예: `GET /api/v1/magazines/*` */
     block: string[];
   };

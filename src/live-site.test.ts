@@ -32,3 +32,10 @@ it('설정한 POST는 보내고, 설정한 GET은 막는다', () => {
   // 허용 규칙은 우리 사이트에만 적용한다.
   expect(check('POST', 'https://other.test/api/search', 'fetch', rules)).toBeDefined();
 });
+
+it('외부 주소는 설정에 적은 곳만 GET으로 받는다', () => {
+  const rules = { hosts: ['map.test'] };
+  expect(check('GET', 'https://oapi.map.test/maps.js', 'script', rules)).toBeUndefined();
+  expect(check('POST', 'https://oapi.map.test/log', 'fetch', rules)).toBeDefined();
+  expect(check('GET', 'https://evil-map.test/a.js', 'script', rules)).toBeDefined();
+});
