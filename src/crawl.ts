@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type { Browser, BrowserContext, ElementHandle, Page, Request } from 'playwright';
-import { covers, type FindConfig, type Persona } from './config.ts';
+import { covers, matchesFailure, type FindConfig, type Persona } from './config.ts';
 import { collectElements, inspectScreen, installHooks, waitForQuietDom } from './page-script.ts';
 import {
   pickCauses,
@@ -310,6 +310,15 @@ export async function crawl(options: CrawlOptions) {
     }
   }
 
+  /** 설정에 정상이라고 적어 둔 API 실패인지 */
+  function isIgnored({ message }: Observation) {
+    const [, method, pathname, status] = /^(\w+) (\S+) → (\d+)$/.exec(message) ?? [];
+    if (!method || !pathname) return false;
+    return (config.ignore ?? []).some((rule) =>
+      matchesFailure(rule, method, pathname, Number(status)),
+    );
+  }
+
   const readPathname = (page: Page) => new URL(page.url()).pathname;
   const isOutside = (page: Page) =>
     !page.url().startsWith(origin) ||
@@ -334,7 +343,7 @@ export async function crawl(options: CrawlOptions) {
     const wasBroken = (message: string) => brokenBefore.some((item) => item.message === message);
     if (isOutside(page)) return;
     found.push(...(await findBrokenScreen(session)).filter(({ message }) => !wasBroken(message)));
-    await record(page, task, extraSteps, pickCauses(found, options.mocked));
+    await record(page, task, extraSteps, pickCauses(found, options.mocked, isIgnored));
   }
 
   async function record(page: Page, task: Task, extraSteps: string[], found: Observation[]) {

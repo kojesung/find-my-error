@@ -1,4 +1,4 @@
-import { covers, matchesRule } from './config.ts';
+import { covers, matchesFailure, matchesRule } from './config.ts';
 
 it.each([
   ['POST /api/search', 'POST', '/api/search', true],
@@ -15,4 +15,11 @@ it('역할마다 정한 범위만 탐색한다', () => {
   expect(covers({ name: '관리자', include: ['/admin'] }, '/news')).toBe(false);
   expect(covers({ name: '비로그인', exclude: ['/admin'] }, '/admin')).toBe(false);
   expect(covers({ name: '첫 방문자', only: '/' }, '/news')).toBe(false);
+});
+
+it('무시할 API 실패는 응답 코드까지 맞아야 한다', () => {
+  const rule = 'GET /api/users/me* 401';
+  expect(matchesFailure(rule, 'GET', '/api/users/me/filter', 401)).toBe(true);
+  expect(matchesFailure(rule, 'GET', '/api/users/me', 500)).toBe(false);
+  expect(matchesFailure('GET /api/users/me', 'GET', '/api/users/me', 500)).toBe(true);
 });

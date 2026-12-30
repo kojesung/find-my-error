@@ -116,3 +116,13 @@ it.each([
 ])('%s %i (목 데이터 %s) → %s', (pathname, status, mocked, kind) => {
   expect(toApiProblem('GET', pathname, status, mocked).kind).toBe(kind);
 });
+
+it('API가 실패해도 빈 화면과 끝나지 않는 로딩은 따로 남긴다', () => {
+  const api = { kind: 'client-error', message: 'GET /api/users/me → 401' } as const;
+  const blank = { kind: 'blank-screen', message: '화면에 아무것도 없음' } as const;
+  expect(pickCauses([api, blank])).toEqual([api, blank]);
+  expect(pickCauses([api, blank], false, ({ message }) => message.endsWith('401'))).toEqual([
+    blank,
+  ]);
+  expect(pickCauses([{ kind: 'uncaught-error', message: 'TypeError: x' }, blank])).toHaveLength(1);
+});

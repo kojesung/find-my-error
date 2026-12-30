@@ -145,17 +145,31 @@ export function toApiProblem(
   return { kind, message: `${method} ${pathname} → ${status}` };
 }
 
-/** 한 동작에서 에러와 그 때문에 깨진 화면이 함께 잡히면 원인인 에러만 남긴다. */
-export function pickCauses(observations: Observation[], mocked = false) {
-  const symptoms: FindingKind[] = ['error-screen', 'blank-screen', 'stuck-loading'];
+/**
+ * 한 동작에서 에러와 그 때문에 깨진 화면이 함께 잡히면 원인인 에러만 남긴다.
+ * 단, API가 실패했다고 화면이 비거나 로딩이 안 끝나면 안 되므로 그때는 둘 다 남긴다.
+ */
+export function pickCauses(
+  observations: Observation[],
+  mocked = false,
+  isIgnored: (observation: Observation) => boolean = () => false,
+) {
   const unique = new Map(
     observations
       .map((item) => toApiObservation(item, mocked))
+      .filter((item) => !isIgnored(item))
       .map((item) => [`${item.kind} ${item.message}`, item]),
   );
   const items = [...unique.values()];
-  const hasCause = items.some(({ kind }) => !symptoms.includes(kind) && kind !== 'console-error');
-  return items.filter(({ kind }) => !(hasCause && symptoms.includes(kind)));
+  const has = (...kinds: FindingKind[]) => items.some(({ kind }) => kinds.includes(kind));
+  const hasJsError = has('uncaught-error', 'captured-error');
+  const hasApiError = has('server-error', 'client-error', 'unmocked-api', 'missing-mock');
+  const isSlow = has('slow-api');
+  return items.filter(({ kind }) => {
+    if (kind === 'error-screen') return !(hasJsError || hasApiError || isSlow);
+    if (kind === 'blank-screen' || kind === 'stuck-loading') return !(hasJsError || isSlow);
+    return true;
+  });
 }
 
 /** 지난 보고서 전체에서 문제마다 처음 발견한 때를 모은다. 일부만 본 보고서도 포함한다. */
