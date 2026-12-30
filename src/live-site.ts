@@ -76,14 +76,18 @@ export function createLiveSite(origin: string, config: FindConfig) {
     onSent();
     const { hostname } = new URL(url);
     const isSite = hostname === siteHost || hostname.endsWith(`.${siteHost}`);
+    // 방문자 번호처럼 앱이 붙인 헤더가 빠지면 서버가 거절할 수 있어 그대로 보낸다.
+    // 쿠키는 아래에서 따로 넣고, 나머지는 fetch가 직접 정한다.
+    const forwardedHeaders = Object.fromEntries(
+      Object.entries(source.headers()).filter(
+        ([name]) => !/^(?::|cookie$|host$|connection$|content-length$|accept-encoding$)/.test(name),
+      ),
+    );
     const response = await fetch(url, {
       method: source.method(),
       ...(body === null ? {} : { body }),
       headers: {
-        accept: source.headers()['accept'] ?? '*/*',
-        ...(body === null
-          ? {}
-          : { 'content-type': source.headers()['content-type'] ?? 'application/json' }),
+        ...forwardedHeaders,
         origin,
         // 방문자 쿠키를 이어 보내 탐색 전체가 방문자 한 명으로 집계되게 한다.
         ...(isSite ? { cookie: [...cookies].map((pair) => pair.join('=')).join('; ') } : {}),
