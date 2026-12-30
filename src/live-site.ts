@@ -28,6 +28,11 @@ export function getBlockReason(
   if (isSite && matches(live.allow)) return undefined;
   if (method !== 'GET') return `쓰기 요청 ${method}`;
   // 이미지는 다른 저장소에 있을 수 있어 받는다. 분석 도구 등 나머지 외부 주소는 막는다.
+  if (
+    !isSite &&
+    live.hosts?.some((host) => url.hostname === host || url.hostname.endsWith(`.${host}`))
+  )
+    return undefined;
   if (!isSite) return type === 'image' ? undefined : `외부 주소 ${url.hostname}`;
   if (loginPaths.some((prefix) => url.pathname.startsWith(prefix))) return '로그인';
   return undefined;
@@ -38,7 +43,8 @@ export function getBlockReason(
  * 여기를 거치지 않은 요청은 나갈 수 없다. 같은 주소는 한 번만 요청하므로 조회수도 한 번만 오른다.
  */
 export function createLiveSite(origin: string, config: FindConfig) {
-  const siteHost = new URL(origin).hostname;
+  // `www.example.com`을 볼 때도 `api.example.com`은 같은 서비스다.
+  const siteHost = new URL(origin).hostname.replace(/^www\./, '');
   const saved = new Map<string, SavedEntry>();
   const blocked = new Map<string, number>();
   const cookies = new Map<string, string>();
@@ -65,7 +71,8 @@ export function createLiveSite(origin: string, config: FindConfig) {
     nextSlot = Date.now() + wait + REQUEST_INTERVAL;
     await new Promise((resolve) => setTimeout(resolve, wait));
     onSent();
-    const isSite = new URL(url).hostname.endsWith(siteHost);
+    const { hostname } = new URL(url);
+    const isSite = hostname === siteHost || hostname.endsWith(`.${siteHost}`);
     const response = await fetch(url, {
       method: source.method(),
       ...(body === null ? {} : { body }),
