@@ -92,6 +92,27 @@ export interface CrawlOptions {
   shouldStop?: () => boolean;
 }
 
+/** 이유와 경로로 묶은 목록. items는 같은 것을 두 번 세지 않으려고 id로 모은다. */
+type Groups = Map<string, { reason: string; path: string; items: Map<string, string> }>;
+
+function addTo(groups: Groups, reason: string, path: string, id: string, example: string) {
+  const key = `${reason} ${path}`;
+  const group = groups.get(key) ?? { reason, path, items: new Map() };
+  group.items.set(id, example);
+  groups.set(key, group);
+}
+
+function toSkipped(groups: Groups) {
+  return [...groups.values()]
+    .map(({ reason, path, items }): Skipped => ({
+      reason,
+      path,
+      count: items.size,
+      examples: [...new Set(items.values())].slice(0, 3),
+    }))
+    .sort((a, b) => a.reason.localeCompare(b.reason) || b.count - a.count);
+}
+
 export async function crawl(options: CrawlOptions) {
   const { browser, origin, config, routePatterns, deadline } = options;
   const queue: Task[] = [];
@@ -102,7 +123,8 @@ export async function crawl(options: CrawlOptions) {
   const occurrences: Occurrence[] = [];
   /** 문제마다 가장 짧은 재현 순서 */
   const shortestTasks = new Map<string, Task>();
-  const skipped = new Map<string, { reason: string; path: string; items: Map<string, string> }>();
+  const skipped: Groups = new Map();
+  const missed: Groups = new Map();
   const shotKinds = new Set<string>();
   const repeatButtons = new Map<string, { path: string; button: string; behavior: string }>();
   const stats = { screens: 0, actions: 0, externalLinks: 0, notReplayed: 0, notClickable: 0 };
@@ -118,10 +140,7 @@ export async function crawl(options: CrawlOptions) {
 
   /** 한도 때문에 보지 않은 것을 적는다. 같은 것을 여러 번 만나도 id가 같으면 한 번만 센다. */
   function skip(reason: string, path: string, id: string, example: string) {
-    const key = `${reason} ${path}`;
-    const group = skipped.get(key) ?? { reason, path, items: new Map() };
-    group.items.set(id, example);
-    skipped.set(key, group);
+    addTo(skipped, reason, path, id, example);
   }
 
   function enqueueUrl(persona: Persona, url: URL) {
@@ -454,6 +473,16 @@ export async function crawl(options: CrawlOptions) {
     await flush(session, task, [`${action.display} 뒤 빠르게 두 번 더 누르기`]);
   }
 
+  /** 누르지 못한 버튼을 적는다. 재현을 확인하는 중이면 재현 여부를 알 수 없다는 뜻이라 멈춘다. */
+  function miss(task: Task, reason: string) {
+    if (task.recheck) throw new Error(reason);
+    const { persona, url, steps, action } = task;
+    if (reason === '누를 수 없음') stats.notClickable += 1;
+    else stats.notReplayed += 1;
+    const id = [persona.name, url, ...[...steps, action].map((step) => step?.label)].join('\n');
+    addTo(missed, reason, toPattern(new URL(url, origin).pathname), id, action?.display ?? url);
+  }
+
   async function explore(session: Session, task: Task) {
     const { persona, url, steps, action } = task;
     const { page, observations } = session;
@@ -474,7 +503,7 @@ export async function crawl(options: CrawlOptions) {
     }
     for (const step of steps) {
       if (await perform(session, step)) continue;
-      stats.notReplayed += 1;
+      miss(task, '앞 화면까지 다시 가지 못함');
       return;
     }
     // 여기까지의 문제는 앞 화면을 볼 때 이미 기록했다.
@@ -482,12 +511,12 @@ export async function crawl(options: CrawlOptions) {
     session.brokenBefore = await findBrokenScreen(session);
 
     const pathBefore = readPathname(page);
-    if (!task.recheck) stats.actions += 1;
     const performed = await perform(session, action);
     if (!performed) {
-      stats.notReplayed += 1;
+      miss(task, '다시 열었을 때 없음');
       return;
     }
+    if (!task.recheck) stats.actions += 1;
     await flush(session, task, actionSteps);
     if (isOutside(page)) return;
 
@@ -524,7 +553,7 @@ export async function crawl(options: CrawlOptions) {
       }
       // 누르려던 버튼이 움직이거나 사라진 경우는 앱 문제로 보지 않고 수만 센다.
       if (!/elementHandle\.(?:click|dblclick|selectOption)/.test(String(error))) throw error;
-      stats.notClickable += 1;
+      miss(task, '누를 수 없음');
     } finally {
       await withTimeout(close(), 10_000).catch(() => undefined);
     }
@@ -612,14 +641,8 @@ export async function crawl(options: CrawlOptions) {
   return {
     occurrences,
     reproduced,
-    skipped: [...skipped.values()]
-      .map(({ reason, path, items }): Skipped => ({
-        reason,
-        path,
-        count: items.size,
-        examples: [...new Set(items.values())].slice(0, 3),
-      }))
-      .sort((a, b) => a.reason.localeCompare(b.reason) || b.count - a.count),
+    skipped: toSkipped(skipped),
+    missed: toSkipped(missed),
     repeatButtons: [...repeatButtons.values()],
     visitedRoutes: [...visitedRoutes].sort(),
     stats: { ...stats, explorerFailures: failures, remaining },

@@ -19,6 +19,10 @@ const HOME = `<!doctype html><meta charset="utf-8"><title>home</title>
 <div title="핀"><img src="/pin.svg" width="20" height="20" style="cursor: pointer" onclick="fetch('/api/pin')"></div>
 ${Array.from({ length: 32 }, (_, id) => `<a href="/posts/${id}">글 ${id}</a>`).join('\n')}`;
 
+// 추천 검색어처럼 열 때마다 버튼 이름이 바뀐다.
+const RANDOM = `<!doctype html><meta charset="utf-8"><button></button>
+<script>document.querySelector('button').textContent = '추천 ' + Array.from({ length: 8 }, () => String.fromCharCode(97 + Math.random() * 26)).join('')</script>`;
+
 const GALLERY = `<!doctype html><script src="/app.js"></script><p>사진</p>${Array.from({ length: 80 }, (_, i) => `<img src="/${i}.png">`).join('')}`;
 
 let server: Server;
@@ -39,6 +43,7 @@ beforeAll(async () => {
     const pages: Record<string, string> = {
       '/': HOME,
       '/gallery': GALLERY,
+      '/random': RANDOM,
       '/app.js': "throw new Error('app.js loaded')",
     };
     response.end(pages[url!] ?? `<!doctype html><p>${url}</p>`);
@@ -92,6 +97,9 @@ it('문제를 다시 해 보고, 멈춘 API와 건너뛴 것을 적고, 지난 �
   expect(find(first, '/api/guest')).toBeUndefined();
   expect(find(first, '/api/once')).toMatchObject({ kind: 'server-error', reproduced: false });
   expect(find(first, '/api/never')).toMatchObject({ kind: 'slow-api', reproduced: true });
+  expect(first.missed).toEqual([
+    expect.objectContaining({ reason: '다시 열었을 때 없음', path: '/random', count: 1 }),
+  ]);
   expect(first.skipped).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ reason: '같은 종류의 페이지', path: '/posts/$id', count: 2 }),
