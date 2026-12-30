@@ -5,6 +5,7 @@ export default {
   app: { build: 'node -v', dist: '.' },
   apiPrefix: '/api/',
   loginPaths: [],
+  ignore: ['GET /api/me 401'],
   errorTexts: [],
   loadingTexts: [],
   loadingTimeout: 1_500,

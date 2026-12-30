@@ -39,6 +39,8 @@ export interface FindConfig {
   apiPrefix: string;
   /** 외부 로그인으로 나가는 경로. 여기로 가면 탐색을 멈추고, 배포된 사이트에서는 요청을 막는다. */
   loginPaths: string[];
+  /** 정상이라 보고하지 않을 API 실패. 비로그인일 때의 401 등. 예: `GET /api/users/me* 401` */
+  ignore?: string[];
   /** 앱이 에러를 JS 에러나 API 응답으로 드러내지 않고 화면에만 보여 줄 때 찾을 문구. 비워도 된다. */
   errorTexts: string[];
   /** 이 문구가 사라질 때까지 기다리고, 끝까지 남으면 문제로 기록한다. */
@@ -66,6 +68,12 @@ export function matchesRule(rule: string, method: string, pathname: string) {
   const [ruleMethod, rulePath = ''] = rule.split(' ');
   const pattern = rulePath.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replaceAll('*', '.*');
   return ruleMethod === method && new RegExp(`^${pattern}$`).test(pathname);
+}
+
+/** `GET /api/users/me* 401`처럼 응답 코드까지 적은 규칙에 맞는지 본다. 코드가 없으면 모든 실패에 맞는다. */
+export function matchesFailure(rule: string, method: string, pathname: string, status: number) {
+  const ruleStatus = rule.split(' ')[2];
+  return matchesRule(rule, method, pathname) && (!ruleStatus || ruleStatus === String(status));
 }
 
 export function covers({ include, exclude, only }: Persona, pathname: string) {

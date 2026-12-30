@@ -14,6 +14,8 @@ const HOME = `<!doctype html><meta charset="utf-8"><title>home</title>
 <button>삭제</button><button>삭제</button>
 <button onclick="fetch('/api/guest', { headers: { 'x-guest-id': 'a' } })">방문자 번호</button>
 <a href="/gallery">사진</a>
+<button onclick="fetch('/api/me')">내 정보</button>
+<button onclick="fetch('/api/empty'); document.body.innerHTML = ''">화면 비우기</button>
 <div title="핀"><img src="/pin.svg" width="20" height="20" style="cursor: pointer" onclick="fetch('/api/pin')"></div>
 ${Array.from({ length: 32 }, (_, id) => `<a href="/posts/${id}">글 ${id}</a>`).join('\n')}`;
 
@@ -29,7 +31,9 @@ beforeAll(async () => {
   server = createServer(({ url, headers }, response) => {
     received.add(url!);
     if (url === '/api/never') return;
-    if (url === '/api/always' || url === '/api/pin') response.writeHead(500);
+    if (url === '/api/always' || url === '/api/pin' || url === '/api/empty')
+      response.writeHead(500);
+    if (url === '/api/me') response.writeHead(401);
     if (url === '/api/guest') response.writeHead(headers['x-guest-id'] ? 200 : 400);
     if (url === '/api/once') response.writeHead(onceCalls++ === 0 ? 500 : 200);
     const pages: Record<string, string> = {
@@ -79,6 +83,10 @@ it('문제를 다시 해 보고, 멈춘 API와 건너뛴 것을 적고, 지난 �
   expect(find(first, 'app.js loaded')).toMatchObject({ kind: 'uncaught-error' });
   expect(find(first, '/api/always')).toMatchObject({ kind: 'server-error', reproduced: true });
   expect(find(first, '/api/pin')?.steps.at(-1)).toBe('버튼 "핀" 누르기');
+  // 설정에서 정상이라고 적은 실패는 빼고, API가 실패해도 빈 화면은 따로 적는다.
+  expect(received).toContain('/api/me');
+  expect(find(first, '/api/me')).toBeUndefined();
+  expect(first.findings.map(({ kind }) => kind)).toContain('blank-screen');
   // 앱이 붙인 헤더도 그대로 보내야 한다.
   expect(received).toContain('/api/guest');
   expect(find(first, '/api/guest')).toBeUndefined();
