@@ -7,12 +7,13 @@ import path from 'node:path';
 import type { Report } from '../src/report.ts';
 
 const root = path.resolve(import.meta.dirname, '..');
-const HOME = `<!doctype html><title>home</title>
+const HOME = `<!doctype html><meta charset="utf-8"><title>home</title>
 <button onclick="fetch('/api/always')">항상 실패</button>
 <button onclick="fetch('/api/once')">한 번만 실패</button>
 <button onclick="fetch('/api/never')">응답 없음</button>
 <button>삭제</button><button>삭제</button>
 <a href="/gallery">사진</a>
+<div title="핀"><img src="/pin.svg" width="20" height="20" style="cursor: pointer" onclick="fetch('/api/pin')"></div>
 ${Array.from({ length: 32 }, (_, id) => `<a href="/posts/${id}">글 ${id}</a>`).join('\n')}`;
 
 const GALLERY = `<!doctype html><p>사진</p>${Array.from({ length: 80 }, (_, i) => `<img src="/${i}.png">`).join('')}`;
@@ -25,7 +26,7 @@ beforeAll(async () => {
   let onceCalls = 0;
   server = createServer(({ url }, response) => {
     if (url === '/api/never') return;
-    if (url === '/api/always') response.writeHead(500);
+    if (url === '/api/always' || url === '/api/pin') response.writeHead(500);
     if (url === '/api/once') response.writeHead(onceCalls++ === 0 ? 500 : 200);
     const pages: Record<string, string> = { '/': HOME, '/gallery': GALLERY };
     response.end(pages[url!] ?? `<!doctype html><p>${url}</p>`);
@@ -67,6 +68,7 @@ it('문제를 다시 해 보고, 멈춘 API와 건너뛴 것을 적고, 지난 �
   expect(first.stats.explorerFailures).toBe(0);
   expect(first.routes.visited).toContain('/gallery');
   expect(find(first, '/api/always')).toMatchObject({ kind: 'server-error', reproduced: true });
+  expect(find(first, '/api/pin')?.steps.at(-1)).toBe('버튼 "핀" 누르기');
   expect(find(first, '/api/once')).toMatchObject({ kind: 'server-error', reproduced: false });
   expect(find(first, '/api/never')).toMatchObject({ kind: 'slow-api', reproduced: true });
   expect(first.skipped).toEqual(

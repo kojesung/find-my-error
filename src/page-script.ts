@@ -23,22 +23,51 @@ export function collectElements(ignoreSelector?: string): ScreenElement[] {
       (role) => `[role="${role}"]`,
     ),
   ].join(',');
+  // 지도 표시나 카드처럼 버튼 태그 없이 클릭만 붙인 요소는 손가락 커서로 찾는다.
+  // cursor는 자식에게 이어지므로 처음 바뀐 요소만 고른다.
+  const isPointer = (element: Element) => getComputedStyle(element).cursor === 'pointer';
+  const isPointerOnly = (element: Element) =>
+    isPointer(element) &&
+    !(element.parentElement && isPointer(element.parentElement)) &&
+    !element.closest(`${selector},label,svg *`);
+  /** 지도 밖으로 밀려난 표시처럼 부모에 잘려 안 보이는지. 스크롤해서 꺼내면 화면이 틀어진다. */
+  const isClipped = (element: Element) => {
+    const { x, y, width, height } = element.getBoundingClientRect();
+    const center = { x: x + width / 2, y: y + height / 2 };
+    for (let node = element.parentElement; node; node = node.parentElement) {
+      if (!/hidden|clip/.test(getComputedStyle(node).overflow)) continue;
+      const box = node.getBoundingClientRect();
+      const inside =
+        center.x >= box.left &&
+        center.x <= box.right &&
+        center.y >= box.top &&
+        center.y <= box.bottom;
+      if (!inside && node !== document.body && node !== document.documentElement) return true;
+    }
+    return false;
+  };
+  const candidates = [...document.querySelectorAll<HTMLElement>('body *')]
+    .map((element) => ({ element, pointerOnly: isPointerOnly(element) }))
+    .filter(({ element, pointerOnly }) => pointerOnly || element.matches(selector));
   const scroll = { x: window.scrollX, y: window.scrollY };
   const found: Element[] = [];
   const result: ScreenElement[] = [];
 
-  for (const element of document.querySelectorAll<HTMLElement>(selector)) {
+  for (const { element, pointerOnly } of candidates) {
     if (ignoreSelector && element.closest(ignoreSelector)) continue;
     if (element.matches(':disabled, [aria-disabled="true"], [type="hidden"], [type="file"]')) {
       continue;
     }
     if (!element.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
+    if (pointerOnly && isClipped(element)) continue;
     element.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
     // 줄이 바뀐 링크는 전체 상자의 가운데가 비어 있을 수 있어 첫 줄 상자를 쓴다.
     const box = element.getClientRects()[0];
     if (!box || box.width < 2 || box.height < 2) continue;
     const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
     if (!hit || !(element.contains(hit) || hit.contains(element) || hit.closest('label'))) continue;
+    // 카드 가운데에 진짜 버튼이 있으면 그 버튼이 눌린다. 버튼은 따로 모으므로 뺀다.
+    if (pointerOnly && hit.closest(selector)) continue;
 
     const tag = element.tagName.toLowerCase();
     const type = element.getAttribute('type') ?? '';
@@ -56,6 +85,9 @@ export function collectElements(ignoreSelector?: string): ScreenElement[] {
       element.getAttribute('placeholder') ||
       element.getAttribute('title') ||
       element.querySelector('img')?.alt ||
+      (pointerOnly
+        ? element.getAttribute('alt') || element.closest('[title]')?.getAttribute('title')
+        : '') ||
       field.name ||
       '';
     // 좋아요 버튼은 aria-label이 고정이고 숫자는 안쪽 글자에만 있어, 상태에 글자도 넣는다.
@@ -69,7 +101,7 @@ export function collectElements(ignoreSelector?: string): ScreenElement[] {
           ),
           isChoice ? `checked=${field.checked}` : '',
           tag === 'select' ? `value=${field.value}` : '',
-          element.innerText,
+          element.innerText ?? '',
         ].join(';');
 
     found.push(element);
