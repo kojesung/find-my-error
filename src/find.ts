@@ -207,6 +207,7 @@ async function main() {
           notVisited: target.routes.filter((route) => !result.visitedRoutes.includes(route)),
         },
         skipped: result.skipped,
+        missed: result.missed,
         repeatButtons: result.repeatButtons,
         findings,
         resolved: findResolved(findings, previous, complete),
@@ -219,6 +220,8 @@ async function main() {
       const { screens, actions, seconds, remaining } = report.stats;
       log(`화면 ${screens}개, 동작 ${actions}번, ${seconds}초`);
       log(`문제 ${findings.length}건 (새로 나온 것 ${newCount}건)`);
+      const missedCount = report.missed.reduce((sum, { count }) => sum + count, 0);
+      if (missedCount > 0) log(`⚠️ 누르지 못한 버튼 ${missedCount}개. 보고서에서 확인하세요`);
       if (stopReason) log(`⚠️ 일부만 탐색함: ${stopReason} (남은 동작 ${remaining}개)`);
       log(`보고서: ${path.join(reportDir, 'report.md')}`);
     } finally {

@@ -47,7 +47,7 @@ export interface Occurrence extends Observation {
   screenshot?: string;
 }
 
-/** 한도 때문에 보지 않은 것. 같은 경로와 이유끼리 묶는다. */
+/** 보지 않았거나 누르지 못한 것. 같은 경로와 이유끼리 묶는다. */
 export interface Skipped {
   reason: string;
   path: string;
@@ -84,6 +84,8 @@ export interface Report {
   stats: Record<string, number>;
   routes: { visited: string[]; notVisited: string[] };
   skipped: Skipped[];
+  /** 누르려고 했지만 누르지 못한 것. 여기 있는 버튼은 확인되지 않았다. */
+  missed: Skipped[];
   repeatButtons: { path: string; button: string; behavior: string }[];
   findings: Finding[];
   /** 마지막 전체 실행에는 있었지만 이번에 나오지 않은 문제. 이번에도 전체를 봤을 때만 채운다. */
@@ -242,11 +244,28 @@ function toBadge(finding: Finding) {
   return badges.join('·');
 }
 
+function toTable(title: string, groups: Skipped[]) {
+  if (groups.length === 0) return [];
+  return [
+    `## ${title}`,
+    '',
+    '| 이유 | 경로 | 개수 | 예 |',
+    '| --- | --- | --- | --- |',
+    ...groups.map(
+      ({ reason, path, count, examples }) =>
+        `| ${reason} | \`${path}\` | ${count} | ${examples.join(', ').replaceAll('|', '\\|')} |`,
+    ),
+    '',
+  ];
+}
+
 export function toMarkdown(report: Report) {
-  const { findings, resolved, stats, routes, skipped } = report;
+  const { findings, resolved, stats, routes, skipped, missed } = report;
   const newCount = findings.filter(isConfirmedNew).length;
   const flakyCount = findings.filter(({ reproduced }) => reproduced === false).length;
-  const skippedCount = skipped.reduce((sum, { count }) => sum + count, 0);
+  const sum = (groups: Skipped[]) => groups.reduce((total, { count }) => total + count, 0);
+  const skippedCount = sum(skipped);
+  const missedCount = sum(missed);
   const lines = [
     `# 화면 탐색 보고서 (${report.startedAt.slice(0, 10)})`,
     '',
@@ -255,6 +274,9 @@ export function toMarkdown(report: Report) {
     report.live
       ? `- 대상 ${report.live.url} (페이지·API 요청 ${report.live.requests}번, 이미지·JS 등 파일 ${report.live.files}개)`
       : `- 커밋 ${report.commit ?? '알 수 없음'}`,
+    ...(missedCount > 0
+      ? [`- ⚠️ **누르지 못한 버튼 ${missedCount}개**: 확인되지 않은 버튼입니다 (아래 목록 참고)`]
+      : []),
     ...(skippedCount > 0 ? [`- 횟수 한도로 건너뛴 것 ${skippedCount}개 (아래 목록 참고)`] : []),
     ...(report.complete
       ? []
@@ -291,19 +313,7 @@ export function toMarkdown(report: Report) {
       '',
     );
   }
-  if (skipped.length > 0) {
-    lines.push(
-      '## 한도 때문에 건너뛴 것',
-      '',
-      '| 이유 | 경로 | 개수 | 예 |',
-      '| --- | --- | --- | --- |',
-      ...skipped.map(
-        ({ reason, path, count, examples }) =>
-          `| ${reason} | \`${path}\` | ${count} | ${examples.join(', ').replaceAll('|', '\\|')} |`,
-      ),
-      '',
-    );
-  }
+  lines.push(...toTable('누르지 못한 버튼', missed), ...toTable('한도 때문에 건너뛴 것', skipped));
   if (routes.notVisited.length > 0) {
     lines.push(
       '## 가 보지 못한 경로',
