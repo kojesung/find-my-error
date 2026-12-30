@@ -17,6 +17,7 @@ import {
   getSelfChange,
   listActions,
   listRepeated,
+  toLabel,
   toScreenKey,
   type Action,
   type ScreenElement,
@@ -37,6 +38,8 @@ const LIMITS = {
 };
 
 const STEP_TIMEOUT = 10_000;
+/** 안내 창처럼 화면이 멎은 뒤에 뜨는 것을 기다리는 시간 */
+const LATE_CHANGE = 1_000;
 /** 탐색이 끝난 뒤 문제를 다시 재현해 보는 데 쓰는 최대 시간. 시간 제한과 별도로 더한다. */
 const RECHECK_TIMEOUT = 5 * 60_000;
 /** 동작 하나(앞 동작 재현 포함)의 제한 시간. 화면이 무한 루프에 빠져도 탐색기는 넘어간다. */
@@ -165,8 +168,27 @@ export async function crawl(options: CrawlOptions) {
   }
 
   /** 처음 보는 화면이면 등록하고 그 화면의 동작을 큐에 넣는다. */
-  function registerScreen(task: Task, pathname: string, elements: ScreenElement[]) {
-    if (task.recheck) return;
+  async function registerScreen(session: Session, task: Task) {
+    const { page } = session;
+    const read = async () => ({
+      pathname: readPathname(page),
+      elements: await page.evaluate(collectElements, config.ignoreSelector),
+    });
+    const first = await read();
+    const isKnown = visitedKeys.has(toScreenKey(task.persona.name, first.pathname, first.elements));
+    if (isKnown && !task.recheck) return;
+    // 처음 보는 화면이면 늦게 뜨는 창까지 기다렸다가 버튼을 다시 모은다.
+    // 재현을 확인할 때도 똑같이 기다려야 늦게 나는 문제를 다시 볼 수 있다.
+    await page.waitForTimeout(LATE_CHANGE);
+    await settle(session);
+    await record(
+      page,
+      task,
+      [],
+      pickCauses(session.observations.splice(0), options.mocked, isIgnored),
+    );
+    if (task.recheck || isOutside(page)) return;
+    const { pathname, elements } = await read();
     const { persona, url, steps } = task;
     if (!covers(persona, pathname)) return;
     if (options.only && !pathname.startsWith(options.only)) return;
@@ -409,7 +431,7 @@ export async function crawl(options: CrawlOptions) {
 
   async function perform(session: Session, action: Action) {
     const { page } = session;
-    const elements = await page.evaluate(collectElements, config.ignoreSelector);
+    let elements = await page.evaluate(collectElements, config.ignoreSelector);
     if (action.type === 'fill') {
       for (const [index, element] of elements.entries()) {
         if (element.kind !== 'input' || element.state !== 'empty') continue;
@@ -421,9 +443,15 @@ export async function crawl(options: CrawlOptions) {
           .catch(() => undefined);
       }
       await settle(session);
-      return { elements, index: -1 };
+      return { elements, index: -1, isGone: false };
     }
-    const index = findActionTarget(elements, action);
+    let index = findActionTarget(elements, action);
+    if (index < 0) {
+      await page.waitForTimeout(LATE_CHANGE);
+      await settle(session);
+      elements = await page.evaluate(collectElements, config.ignoreSelector);
+      index = findActionTarget(elements, action);
+    }
     if (index < 0) return undefined;
     const handle = await getElement(page, index);
     if (elements[index]?.kind === 'select') {
@@ -437,7 +465,9 @@ export async function crawl(options: CrawlOptions) {
       await handle!.click({ timeout: 3_000 });
     }
     await settle(session);
-    return { elements, index };
+    // 화면이 통째로 바뀌어 확인할 수 없으면 사라진 것으로 본다.
+    const isGone = !(await handle!.evaluate((node) => node.isConnected).catch(() => false));
+    return { elements, index, isGone };
   }
 
   /** 자신만 바뀌는 버튼을 이어서 눌러 종류를 정하고, 마지막에 빠르게 두 번 누른다. */
@@ -494,11 +524,7 @@ export async function crawl(options: CrawlOptions) {
       visitedRoutes.add(toPattern(new URL(url, origin).pathname));
       await flush(session, task, []);
       if (isOutside(page)) return;
-      registerScreen(
-        task,
-        readPathname(page),
-        await page.evaluate(collectElements, config.ignoreSelector),
-      );
+      await registerScreen(session, task);
       return;
     }
     for (const step of steps) {
@@ -524,12 +550,16 @@ export async function crawl(options: CrawlOptions) {
     const pathAfter = readPathname(page);
     if (pathAfter === pathBefore && performed.index >= 0) {
       const change = getSelfChange(performed.elements, after, performed.index);
-      if (change) {
+      // 누른 버튼이 사라지고 그 자리에 다른 이름의 버튼이 나왔으면 상태가 아니라 화면이 바뀐 것이다.
+      const isReplaced = () =>
+        performed.isGone &&
+        toLabel(performed.elements[performed.index]!) !== toLabel(after[performed.index]!);
+      if (change && !isReplaced()) {
         await repeat(session, task, action, performed.index, [change.from, change.to]);
         return;
       }
     }
-    registerScreen({ ...task, steps: [...steps, action] }, pathAfter, after);
+    await registerScreen(session, { ...task, steps: [...steps, action] });
     if (pathAfter !== pathBefore) {
       // 주소로 바로 들어왔을 때도 확인하고, 뒤로가기도 눌러 본다.
       if (!task.recheck) enqueueUrl(persona, new URL(page.url()));

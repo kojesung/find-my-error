@@ -23,6 +23,11 @@ ${Array.from({ length: 32 }, (_, id) => `<a href="/posts/${id}">글 ${id}</a>`).
 const RANDOM = `<!doctype html><meta charset="utf-8"><button></button>
 <script>document.querySelector('button').textContent = '추천 ' + Array.from({ length: 8 }, () => String.fromCharCode(97 + Math.random() * 26)).join('')</script>`;
 
+// 조금 뒤에 안내 창이 떠서 원래 버튼을 가린다.
+const LATE = `<!doctype html><meta charset="utf-8"><button onclick="fetch('/api/behind')">창 뒤의 버튼</button>
+<script>setTimeout(() => document.body.insertAdjacentHTML('beforeend',
+  '<div style="position:fixed;inset:0;background:#fff"><button onclick="this.parentElement.remove()">안내 닫기</button></div>'), 700)</script>`;
+
 const GALLERY = `<!doctype html><script src="/app.js"></script><p>사진</p>${Array.from({ length: 80 }, (_, i) => `<img src="/${i}.png">`).join('')}`;
 
 let server: Server;
@@ -35,7 +40,12 @@ beforeAll(async () => {
   server = createServer(({ url, headers }, response) => {
     received.add(url!);
     if (url === '/api/never') return;
-    if (url === '/api/always' || url === '/api/pin' || url === '/api/empty')
+    if (
+      url === '/api/always' ||
+      url === '/api/pin' ||
+      url === '/api/empty' ||
+      url === '/api/behind'
+    )
       response.writeHead(500);
     if (url === '/api/me') response.writeHead(401);
     if (url === '/api/guest') response.writeHead(headers['x-guest-id'] ? 200 : 400);
@@ -43,6 +53,7 @@ beforeAll(async () => {
     const pages: Record<string, string> = {
       '/': HOME,
       '/gallery': GALLERY,
+      '/late': LATE,
       '/random': RANDOM,
       '/app.js': "throw new Error('app.js loaded')",
     };
@@ -97,6 +108,10 @@ it('문제를 다시 해 보고, 멈춘 API와 건너뛴 것을 적고, 지난 �
   expect(find(first, '/api/guest')).toBeUndefined();
   expect(find(first, '/api/once')).toMatchObject({ kind: 'server-error', reproduced: false });
   expect(find(first, '/api/never')).toMatchObject({ kind: 'slow-api', reproduced: true });
+  expect(find(first, '/api/behind')?.steps.slice(1)).toEqual([
+    '버튼 "안내 닫기" 누르기',
+    '버튼 "창 뒤의 버튼" 누르기',
+  ]);
   expect(first.missed).toEqual([
     expect.objectContaining({ reason: '다시 열었을 때 없음', path: '/random', count: 1 }),
   ]);

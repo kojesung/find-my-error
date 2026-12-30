@@ -131,10 +131,9 @@ export function createLiveSite(origin: string, config: FindConfig) {
       entry = created;
       saved.set(id, created);
       // 일시적인 실패가 끝까지 남지 않게 다음에는 다시 받는다.
-      created.response.then(
-        ({ status }) => status >= 500 && saved.delete(id),
-        () => saved.delete(id),
-      );
+      // 늦게 실패한 옛 요청이 그사이 새로 보낸 같은 주소의 기록을 지우지 않게 한다.
+      const forgetThis = () => saved.get(id) === created && saved.delete(id);
+      created.response.then(({ status }) => status >= 500 && forgetThis(), forgetThis);
     }
     try {
       return await route.fulfill(await entry.response);
